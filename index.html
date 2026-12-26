@@ -313,27 +313,46 @@ function markDirty(){
 }
 async function saveSyncMeta(){await putDB('syncMeta',syncMeta)}
 function syncPassword(){return localStorage.getItem(SYNC_PW_KEY)||''}
-async function apiFetch(method,body){
-  const res=await fetch('api.php',{method,headers:{'Content-Type':'application/json','Authorization':'Bearer '+syncPassword(),'X-Sync-Password':syncPassword()},body:body?JSON.stringify(body):undefined,cache:'no-store'});
+function apiUrl(query=''){
+  // ページURLが /bookmemo（末尾スラッシュなし）でも同じフォルダの
+  // api.php を指すようにする。相対パスのままだと /api.php を見に行く。
+  let path=location.pathname;
+  if(!path.endsWith('/')&&!/\.html?$/.test(path))path+='/';
+  return path.replace(/[^/]*$/,'')+'api.php'+query;
+}
+function responseSnippet(text){
+  // エラー時に原因を見られるよう応答の先頭だけを出す。
+  // パスワードが混ざっていたら伏せる。
+  let s=String(text||'').replace(/\s+/g,' ').trim().slice(0,300);
+  const pw=syncPassword();
+  if(pw)s=s.split(pw).join('***');
+  return s||'(空の応答)';
+}
+async function apiFetch(method,body,query=''){
+  const res=await fetch(apiUrl(query),{method,headers:{'Content-Type':'application/json','Authorization':'Bearer '+syncPassword(),'X-Sync-Password':syncPassword()},body:body?JSON.stringify(body):undefined,cache:'no-store'});
   // サーバー側の警告文などがJSONの前後に混ざっても読めるよう、
   // 本文からJSON部分を取り出して解釈する。
-  let data=null;
+  let data=null,text='';
   try{
-    const text=await res.text();
+    text=await res.text();
     try{data=JSON.parse(text)}catch(e){
       const start=text.indexOf('{'),end=text.lastIndexOf('}');
-      if(start>=0&&end>start)data=JSON.parse(text.slice(start,end+1));
+      if(start>=0&&end>start){try{data=JSON.parse(text.slice(start,end+1))}catch(e2){}}
     }
   }catch(e){}
-  return {status:res.status,data};
+  return {status:res.status,data,text,contentType:res.headers.get('content-type')||''};
+}
+function apiErrorDetail(r){
+  const serverMsg=r.data&&(r.data.message||r.data.error);
+  return 'HTTP '+r.status+(r.contentType?' / '+r.contentType:'')+(serverMsg?' / '+serverMsg:'')+' / 応答: '+responseSnippet(r.text);
 }
 async function ensurePassword(setupRequired){
   if(setupRequired){
     const pw=prompt('初回セットアップ：同期パスワードを決めてください（8文字以上）。他の端末でも同じパスワードを使います。');
     if(!pw)return false;
     if(pw.length<8){toast('パスワードは8文字以上にしてください');return false}
-    const res=await fetch('api.php?action=setup',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({password:pw})});
-    if(!res.ok){toast('セットアップに失敗しました');return false}
+    const r=await apiFetch('POST',{password:pw},'?action=setup');
+    if(r.status!==200){console.warn('setup',apiErrorDetail(r));setSyncStatus('エラー','セットアップに失敗しました。'+apiErrorDetail(r));toast('セットアップに失敗しました');return false}
     localStorage.setItem(SYNC_PW_KEY,pw);return true;
   }
   const pw=prompt('同期パスワードを入力してください');
@@ -367,12 +386,12 @@ async function pushSync(){
         syncMeta.version=r.data.state.version;
         await applyMerged(r.data.state);renderAll();continue;
       }
-      throw new Error('HTTP '+r.status);
+      throw new Error(apiErrorDetail(r));
     }
     throw new Error('競合を解決できませんでした');
   }catch(e){
     console.warn('pushSync',e);syncMeta.dirty=true;await saveSyncMeta().catch(()=>{});
-    setSyncStatus('未送信（エラー）','送信できませんでした。接続を確認して「今すぐ同期」を押してください。');
+    setSyncStatus('未送信（エラー）','送信できませんでした。'+e.message);
   }finally{syncing=false}
 }
 async function syncNow(manual=false){
@@ -386,9 +405,9 @@ async function syncNow(manual=false){
       if(!ok){setSyncStatus('未設定','パスワードを設定すると同期が始まります。');return}
       return syncNow(manual);
     }
-    if(r.status!==200)throw new Error('HTTP '+r.status);
+    if(r.status!==200)throw new Error(apiErrorDetail(r));
     const remote=r.data?.state;
-    if(!remote||typeof remote!=='object')throw new Error('サーバー応答が不正です（api.phpを確認してください）');
+    if(!remote||typeof remote!=='object')throw new Error('サーバー応答が不正です。'+apiErrorDetail(r));
     const differs=await applyMerged(remote);
     syncMeta.version=Number(remote.version)||0;syncReady=true;
     renderAll();
@@ -396,7 +415,7 @@ async function syncNow(manual=false){
     else{syncMeta.dirty=false;await saveSyncMeta();setSyncStatus('済み','最終同期: '+new Date().toLocaleString('ja-JP'))}
   }catch(e){
     console.warn('syncNow',e);
-    setSyncStatus(navigator.onLine?'エラー':'オフライン','サーバーに接続できませんでした。編集内容はこの端末に保存されています。');
+    setSyncStatus(navigator.onLine?'エラー':'オフライン','同期できませんでした。編集内容はこの端末に保存されています。'+e.message);
     if(manual)toast('同期できませんでした');
   }finally{syncing=false}
 }

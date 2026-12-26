@@ -1,22 +1,44 @@
 <?php
-// bookmemo-online 同期API
+// bookmemo-online 同期API（PHP 7.2 以上で動作。PHP 8 専用構文・関数は使わない）
 // GET    : 状態取得  -> {state:{version,books,masters,updatedAt}}
 // PUT    : 状態保存  {baseVersion,books,masters} -> {version} / 競合時 409 {state}
 // POST ?action=setup : 初回のみパスワード設定 {password}
 // POST {action:"save",...} : PUTが使えないサーバー向けの代替
+// GET  ?action=ping  : 動作確認用（認証なし。PHPバージョンと書き込み可否だけ返す）
 //
 // データは data/ 以下に置く。stateファイルは .php 拡張子＋exit; 前置きで、
 // 直接アクセスされても中身が表示されないようにしてある（.htaccess でも拒否する）。
 
-declare(strict_types=1);
-
 // PHPの警告・注意書きがJSONの前に出力されると、クライアントが
-// 応答を読めなくなる（r.data が null になる）ため、画面への
-// エラー表示を止め、出力バッファで余分な出力を捨てる。
+// 応答を読めなくなるため、画面へのエラー表示を止め、
+// 出力バッファで余分な出力を捨てる。致命的エラーでもJSONを返す。
 ini_set('display_errors', '0');
 ini_set('display_startup_errors', '0');
 error_reporting(E_ALL & ~E_DEPRECATED & ~E_NOTICE);
 ob_start();
+
+$GLOBALS['api_responded'] = false;
+function api_fatal_json($message) {
+    if (!empty($GLOBALS['api_responded'])) return;
+    $GLOBALS['api_responded'] = true;
+    while (ob_get_level() > 0) { ob_end_clean(); }
+    if (!headers_sent()) {
+        header('Content-Type: application/json; charset=utf-8');
+        http_response_code(500);
+    }
+    // パスワード等の秘匿情報は含めない。サーバー上の絶対パスも伏せる。
+    $message = str_replace(__DIR__, '.', (string)$message);
+    echo json_encode(['error' => 'php_error', 'message' => substr($message, 0, 300)], JSON_UNESCAPED_UNICODE);
+}
+set_exception_handler(function ($e) {
+    api_fatal_json(get_class($e) . ': ' . $e->getMessage());
+});
+register_shutdown_function(function () {
+    $err = error_get_last();
+    if ($err && in_array($err['type'], [E_ERROR, E_PARSE, E_CORE_ERROR, E_COMPILE_ERROR], true)) {
+        api_fatal_json($err['message']);
+    }
+});
 
 const DATA_DIR = __DIR__ . '/data';
 const CONFIG_FILE = DATA_DIR . '/config.php';
@@ -26,15 +48,17 @@ const BACKUP_DIR = DATA_DIR . '/backups';
 const MAX_BODY_BYTES = 64 * 1024 * 1024;
 const KEEP_BACKUPS = 10;
 
-header('Content-Type: application/json; charset=utf-8');
-header('Cache-Control: no-store');
-header('X-Content-Type-Options: nosniff');
-
-function respond(int $status, array $body): void {
+function respond($status, array $body) {
+    $GLOBALS['api_responded'] = true;
     while (ob_get_level() > 0) {
         ob_end_clean();
     }
-    http_response_code($status);
+    if (!headers_sent()) {
+        header('Content-Type: application/json; charset=utf-8');
+        header('Cache-Control: no-store');
+        header('X-Content-Type-Options: nosniff');
+        http_response_code($status);
+    }
     echo json_encode($body, JSON_UNESCAPED_UNICODE);
     exit;
 }
@@ -48,10 +72,12 @@ function ensure_data_dir(): void {
     if (!is_dir(BACKUP_DIR)) {
         @mkdir(BACKUP_DIR, 0700, true);
     }
-    // Apache向けの直接アクセス拒否（無ければ作る）
+    // Apache向けの直接アクセス拒否（無ければ作る）。
+    // Apache 2.2 / 2.4 どちらの書き方でもエラーにならないよう IfModule で囲む
+    // （対応モジュールが無い環境で素の "Deny from all" 等を書くと 500 になる）。
     $ht = DATA_DIR . '/.htaccess';
     if (!file_exists($ht)) {
-        @file_put_contents($ht, "Require all denied\nDeny from all\n");
+        @file_put_contents($ht, "<IfModule mod_authz_core.c>\nRequire all denied\n</IfModule>\n<IfModule !mod_authz_core.c>\nOrder deny,allow\nDeny from all\n</IfModule>\n");
     }
     $idx = DATA_DIR . '/index.html';
     if (!file_exists($idx)) {
@@ -121,8 +147,21 @@ function save_state(array $state): void {
 }
 
 ensure_data_dir();
-$method = $_SERVER['REQUEST_METHOD'] ?? 'GET';
-$action = $_GET['action'] ?? '';
+$method = isset($_SERVER['REQUEST_METHOD']) ? $_SERVER['REQUEST_METHOD'] : 'GET';
+$action = isset($_GET['action']) ? $_GET['action'] : '';
+
+// 動作確認用。ブラウザで api.php?action=ping を開いてこのJSONが見えれば
+// PHPは動いている（ソースやHTMLが見える場合はPHPが実行されていない）。
+if ($action === 'ping') {
+    respond(200, [
+        'ok' => true,
+        'app' => 'bookmemo-online',
+        'php' => PHP_MAJOR_VERSION . '.' . PHP_MINOR_VERSION,
+        'data_writable' => is_writable(DATA_DIR),
+        'setup_done' => file_exists(CONFIG_FILE),
+    ]);
+}
+
 $config = load_config();
 
 // 初回セットアップ（パスワード未設定のときだけ）
@@ -147,7 +186,8 @@ $auth = $_SERVER['HTTP_AUTHORIZATION'] ?? '';
 if ($auth === '' && isset($_SERVER['REDIRECT_HTTP_AUTHORIZATION'])) {
     $auth = $_SERVER['REDIRECT_HTTP_AUTHORIZATION'];
 }
-$password = str_starts_with($auth, 'Bearer ') ? substr($auth, 7) : ($_SERVER['HTTP_X_SYNC_PASSWORD'] ?? '');
+// str_starts_with は PHP 8 専用のため strpos で書く（PHP 7 系対策）
+$password = (strpos($auth, 'Bearer ') === 0) ? substr($auth, 7) : (isset($_SERVER['HTTP_X_SYNC_PASSWORD']) ? $_SERVER['HTTP_X_SYNC_PASSWORD'] : '');
 if ($password === '' || !password_verify($password, $config['password_hash'])) {
     respond(401, ['error' => 'unauthorized', 'setup_required' => false]);
 }
