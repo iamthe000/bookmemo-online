@@ -1,0 +1,5 @@
+data/config.php
+data/state.php
+data/state.php.tmp-*
+data/.lock
+data/backups/
