@@ -10,6 +10,14 @@
 
 declare(strict_types=1);
 
+// PHPの警告・注意書きがJSONの前に出力されると、クライアントが
+// 応答を読めなくなる（r.data が null になる）ため、画面への
+// エラー表示を止め、出力バッファで余分な出力を捨てる。
+ini_set('display_errors', '0');
+ini_set('display_startup_errors', '0');
+error_reporting(E_ALL & ~E_DEPRECATED & ~E_NOTICE);
+ob_start();
+
 const DATA_DIR = __DIR__ . '/data';
 const CONFIG_FILE = DATA_DIR . '/config.php';
 const STATE_FILE = DATA_DIR . '/state.php';
@@ -23,6 +31,9 @@ header('Cache-Control: no-store');
 header('X-Content-Type-Options: nosniff');
 
 function respond(int $status, array $body): void {
+    while (ob_get_level() > 0) {
+        ob_end_clean();
+    }
     http_response_code($status);
     echo json_encode($body, JSON_UNESCAPED_UNICODE);
     exit;
@@ -62,7 +73,7 @@ function read_json_body(): array {
 
 function load_config(): ?array {
     if (!file_exists(CONFIG_FILE)) return null;
-    $config = include CONFIG_FILE;
+    $config = @include CONFIG_FILE;
     return is_array($config) && isset($config['password_hash']) ? $config : null;
 }
 

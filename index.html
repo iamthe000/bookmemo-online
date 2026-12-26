@@ -315,7 +315,16 @@ async function saveSyncMeta(){await putDB('syncMeta',syncMeta)}
 function syncPassword(){return localStorage.getItem(SYNC_PW_KEY)||''}
 async function apiFetch(method,body){
   const res=await fetch('api.php',{method,headers:{'Content-Type':'application/json','Authorization':'Bearer '+syncPassword(),'X-Sync-Password':syncPassword()},body:body?JSON.stringify(body):undefined,cache:'no-store'});
-  let data=null;try{data=await res.json()}catch(e){}
+  // サーバー側の警告文などがJSONの前後に混ざっても読めるよう、
+  // 本文からJSON部分を取り出して解釈する。
+  let data=null;
+  try{
+    const text=await res.text();
+    try{data=JSON.parse(text)}catch(e){
+      const start=text.indexOf('{'),end=text.lastIndexOf('}');
+      if(start>=0&&end>start)data=JSON.parse(text.slice(start,end+1));
+    }
+  }catch(e){}
   return {status:res.status,data};
 }
 async function ensurePassword(setupRequired){
@@ -353,7 +362,7 @@ async function pushSync(){
       const payload={baseVersion:syncMeta.version,...localStatePayload()};
       let r=await apiFetch('PUT',payload);
       if(r.status===405)r=await apiFetch('POST',{action:'save',...payload});
-      if(r.status===200){syncMeta={version:r.data.version,dirty:false};await saveSyncMeta();setSyncStatus('済み','最終同期: '+new Date().toLocaleString('ja-JP'));return}
+      if(r.status===200&&typeof r.data?.version==='number'){syncMeta={version:r.data.version,dirty:false};await saveSyncMeta();setSyncStatus('済み','最終同期: '+new Date().toLocaleString('ja-JP'));return}
       if(r.status===409&&r.data?.state){
         syncMeta.version=r.data.state.version;
         await applyMerged(r.data.state);renderAll();continue;
@@ -378,9 +387,10 @@ async function syncNow(manual=false){
       return syncNow(manual);
     }
     if(r.status!==200)throw new Error('HTTP '+r.status);
-    const remote=r.data.state;
+    const remote=r.data?.state;
+    if(!remote||typeof remote!=='object')throw new Error('サーバー応答が不正です（api.phpを確認してください）');
     const differs=await applyMerged(remote);
-    syncMeta.version=remote.version;syncReady=true;
+    syncMeta.version=Number(remote.version)||0;syncReady=true;
     renderAll();
     if(differs||syncMeta.dirty){syncing=false;await pushSync()}
     else{syncMeta.dirty=false;await saveSyncMeta();setSyncStatus('済み','最終同期: '+new Date().toLocaleString('ja-JP'))}
