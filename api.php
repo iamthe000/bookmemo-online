@@ -11,6 +11,9 @@
 //
 // 注意: 短縮配列構文 []、null合体演算子 ??、型宣言・戻り値型、
 // const の式初期化などは古いPHPで Parse error になるため使わない。
+// また、PHPの終了タグ（疑問符＋大なり記号）を一行コメント（//）の中に
+// 書くと、そこでPHPモードが閉じてしまう。開始タグ・終了タグの文字列が
+// 必要な箇所は、文字列連結で組み立ててソースに直接書かないこと。
 
 ini_set('display_errors', '0');
 ini_set('display_startup_errors', '0');
@@ -133,7 +136,7 @@ function load_state() {
     if (!file_exists(STATE_FILE)) return empty_state();
     $raw = file_get_contents(STATE_FILE);
     if ($raw === false) respond(500, array('error' => 'state_read_failed'));
-    // 先頭の "<?php exit; ?>\n" を取り除く
+    // 先頭の1行（PHPの開始タグ＋ exit; ＋終了タグ）を取り除く
     $pos = strpos($raw, "\n");
     $json = ($pos === false) ? '' : substr($raw, $pos + 1);
     $state = json_decode($json, true);
@@ -177,7 +180,7 @@ function save_state($state) {
         }
     }
     $json = api_json_encode($state);
-    atomic_write(STATE_FILE, "<?php exit; ?>\n" . $json);
+    atomic_write(STATE_FILE, '<' . '?php exit; ?' . ">\n" . $json);
 }
 
 // パスワードのハッシュ化。password_hash が無い古いPHPでは
@@ -234,7 +237,7 @@ if ($method === 'POST' && $action === 'setup') {
     }
     $hash = api_password_hash($password);
     // 生成する config.php も古いPHPで読める array() 構文にする
-    atomic_write(CONFIG_FILE, "<?php\nreturn array('password_hash' => " . var_export($hash, true) . ");\n");
+    atomic_write(CONFIG_FILE, '<' . "?php\nreturn array('password_hash' => " . var_export($hash, true) . ");\n");
     respond(200, array('ok' => true));
 }
 
