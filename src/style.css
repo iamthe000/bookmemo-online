@@ -15,12 +15,15 @@ body{font-family:ui-rounded,"Hiragino Maru Gothic ProN","Yu Gothic","Noto Sans J
 /* 小さな画面でも、検索・操作・本文の順番が自然に流れるようにする */
 @media(max-width:760px){
   .topbar-inner{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:9px 10px;align-items:center}
-  .brand{width:auto;font-size:17px;min-width:0;overflow:hidden;text-overflow:ellipsis}
+  .brand{grid-row:1;grid-column:1;width:auto;font-size:17px;min-width:0;overflow:hidden;text-overflow:ellipsis}
   .brand small{display:none}
-  .actions{position:static;display:flex;margin:0;gap:6px}
+  /* 同期状態はスマホでも隠さず、検索欄の右に置いてタップで同期できるようにする */
+  .actions{display:contents}
   .actions .btn{padding:8px 9px;font-size:12px}
   .actions .btn:not(.primary){display:none}
-  .search{grid-column:1/-1;grid-row:2;width:100%}
+  .actions .btn.primary{grid-row:1;grid-column:2;white-space:nowrap}
+  .actions #syncStatus{display:block;grid-row:2;grid-column:2;align-self:stretch;white-space:nowrap;background:var(--panel);border:1px solid var(--line);color:var(--muted)}
+  .search{grid-column:1;grid-row:2;width:100%;min-width:0}
   .search input{padding-top:10px;padding-bottom:10px}
   .sidebar{top:101px;padding:7px 10px;box-shadow:0 2px 8px rgba(15,23,42,.04)}
   .sidebar .nav-group{display:flex;gap:4px;flex:0 0 auto}
@@ -53,6 +56,7 @@ body{font-family:ui-rounded,"Hiragino Maru Gothic ProN","Yu Gothic","Noto Sans J
   .drop{padding:22px 14px}
 }
 @media(max-width:390px){
+  .actions #syncStatus{padding-inline:7px;font-size:11px}
   .books-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
   .cards{grid-template-columns:1fr 1fr}
   .navbtn{padding-inline:8px}
